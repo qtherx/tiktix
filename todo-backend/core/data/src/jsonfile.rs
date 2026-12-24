@@ -1,45 +1,48 @@
 use serde_json::{Map, Value};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
+use todo_shared::errors::{NanoServiceError, NanoServiceErrorStatus};
 
-pub fn get_all(filepath: &str) -> Map<String, Value> {
+pub fn get_all(file_path: &str) -> Result<Map<String, Value>, NanoServiceError> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
-        .truncate(true)
-        .open(filepath)
-        .expect("Failed to open JSON file");
+        .open(file_path)
+        .map_err(|e| NanoServiceError::new(e.to_string(), NanoServiceErrorStatus::Unknown))?;
 
     let mut contents = String::new();
     file.read_to_string(&mut contents)
-        .expect("Failed to read JSON file");
+        .map_err(|e| NanoServiceError::new(e.to_string(), NanoServiceErrorStatus::Unknown))?;
 
     if contents.trim().is_empty() {
-        return Map::new();
+        return Ok(Map::new());
     }
 
-    serde_json::from_str(&contents).unwrap_or_else(|_| Map::new())
+    serde_json::from_str(&contents)
+        .map_err(|e| NanoServiceError::new(e.to_string(), NanoServiceErrorStatus::Unknown))
 }
 
-pub fn save_all(filepath: &str, state: &Map<String, Value>) {
-    let file = File::create(filepath).expect("Failed to create JSON file");
-    serde_json::to_writer_pretty(file, state).expect("Failed to write JSON file");
+pub fn save_all(file_path: &str, state: &Map<String, Value>) -> Result<(), NanoServiceError> {
+    let file = File::create(file_path)
+        .map_err(|e| NanoServiceError::new(e.to_string(), NanoServiceErrorStatus::Unknown))?;
+    serde_json::to_writer_pretty(file, state)
+        .map_err(|e| NanoServiceError::new(e.to_string(), NanoServiceErrorStatus::Unknown))
 }
 
-pub fn get_item(file_path: &str, title: &str) -> Option<Value> {
-    let state = get_all(file_path);
-    state.get(title).cloned()
+pub fn get_item(file_path: &str, title: &str) -> Result<Option<Value>, NanoServiceError> {
+    let state = get_all(file_path)?;
+    Ok(state.get(title).cloned())
 }
 
-pub fn save_item(file_path: &str, title: &str, status: Value) {
-    let mut state = get_all(file_path);
+pub fn save_item(file_path: &str, title: &str, status: Value) -> Result<(), NanoServiceError> {
+    let mut state = get_all(file_path)?;
     state.insert(title.to_string(), status);
-    save_all(file_path, &state);
+    save_all(file_path, &state)
 }
 
-pub fn delete_item(file_path: &str, title: &str) {
-    let mut state = get_all(file_path);
+pub fn delete_item(file_path: &str, title: &str) -> Result<(), NanoServiceError> {
+    let mut state = get_all(file_path)?;
     state.remove(title);
-    save_all(file_path, &state);
+    save_all(file_path, &state)
 }

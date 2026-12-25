@@ -6,6 +6,7 @@ use thiserror::Error;
 pub enum NanoServiceErrorStatus {
     NotFound,
     InvalidInput,
+    Unauthorized,
     Unknown,
 }
 
@@ -30,6 +31,7 @@ impl ResponseError for NanoServiceError {
         match self.status {
             NanoServiceErrorStatus::NotFound => StatusCode::NOT_FOUND,
             NanoServiceErrorStatus::InvalidInput => StatusCode::BAD_REQUEST,
+            NanoServiceErrorStatus::Unauthorized => StatusCode::UNAUTHORIZED,
             NanoServiceErrorStatus::Unknown => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

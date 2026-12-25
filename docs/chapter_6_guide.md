@@ -1,75 +1,128 @@
 # Chapter 6: Processing HTTP Requests — CRUD, Refactored DAL & Header Extraction
 
-This guide follows **Chapter 6** of _Rust Web Programming (3rd Edition, 2026)_, where we expand the Actix-web server from a single `GET` endpoint into full CRUD and add custom request header extraction.
+This guide follows **Chapter 6** of _Rust Web Programming (3rd Edition, 2026)_, adapted to our `nanors` workspace layout (`todo-shared`, `todo-core-data`, `todo-core-domain`, `todo-core-api`, `todo-server`).
 
 Step-by-step roadmap:
 
-1. Extract URL path parameters (`web::Path`).
-2. Add **POST** (create), **DELETE** (delete), and **PATCH** (update) endpoints across `dal` → `core` → `networking`.
-3. Refactor the JSON file DAL to reduce duplication.
-4. Automate running the server during development.
-5. Implement Actix's `FromRequest` trait to extract custom headers (e.g., auth/session tokens).
+1. Extract URL path parameters (`web::Path<String>`) for `GET /v1/item/get/{name}`.
+2. Add **POST** (`/create`), **DELETE** (`/delete/{name}`), and **PATCH** (`/update`) endpoints across `todo-core-data` → `todo-core-domain` → `todo-core-api`.
+3. Refactor `todo-core-data` (`json_file.rs`) to remove duplicated file I/O.
+4. Automate server reloads during development with `cargo-watch`.
+5. Implement Actix's `FromRequest` trait for `HeaderToken` in `todo-shared` (or `todo-core-api`) and extract headers in handlers.
 
 ---
 
-## 6.1 High-Level Concepts
+## 6.1 High-Level Concepts & Our Workspace Mapping
 
-| Concept | Actix-web Mechanism | Purpose |
+| Concept | Actix-web Mechanism | Where It Lives in `nanors` |
 | :--- | :--- | :--- |
-| **URL Parameters** | `web::Path<String>` | Extracts dynamic segments like `/v1/item/get/{name}` |
-| **JSON Body** | `web::Json<T>` | Deserializes `POST` / `PATCH` request payloads |
-| **Header Extraction** | `impl FromRequest for HeaderToken` | Validates and injects custom HTTP headers directly into handler arguments |
+| **URL Parameters** | `web::Path<String>` | `todo-core-api` (handler) → `todo-core-domain` |
+| **JSON Body** | `web::Json<ToDoItem>` | `todo-core-api` (handler) → `todo-core-domain` |
+| **DAL Refactoring** | Shared `get_handle` / `get_all` / `save_all` | `todo-core-data` |
+| **Header Extraction** | `impl FromRequest for HeaderToken` | `todo-shared` (or `todo-core-api`) |
 
 ---
 
-## 6.2 Step 1: URL Parameters (`GET /item/{name}`)
+## 6.2 Step 1: Passing Parameters via URL (`GET /v1/item/get/{name}`)
 
-Use `web::Path` in `networking` to capture route parameters:
+In `todo-core-domain`, add `get_by_name(name: &str) -> Result<ToDoItem, NanoServiceError>` (calling `todo-core-data::get_all` and looking up the item, returning `NanoServiceErrorStatus::NotFound` if missing).
+
+In `todo-core-api`:
 
 ```rust
 use actix_web::{HttpResponse, web};
+use todo_shared::errors::NanoServiceError;
 
 pub async fn get_by_name(path: web::Path<String>) -> Result<HttpResponse, NanoServiceError> {
     let name = path.into_inner();
-    let item = core::api::get_by_name(&name).await?;
+    let item = todo_core_domain::api::get_by_name(&name).await?;
     Ok(HttpResponse::Ok().json(item))
 }
 ```
 
-Mount with `.route("/get/{name}", web::get().to(get_by_name))`.
+Mount in `views_factory`:
+
+```rust
+.route("/get/{name}", web::get().to(get_by_name))
+```
 
 ---
 
 ## 6.3 Step 2: `POST`, `DELETE`, and `PATCH` Endpoints
 
-Follow the same `dal` → `core` → `networking` flow for each operation:
+### 2a. Create (`POST /v1/item/create`)
+1. **`todo-core-data`**: Add `save_one(id: &str, item: &ToDoItem) -> Result<(), NanoServiceError>`.
+2. **`todo-core-domain`**: Add `create(item: ToDoItem) -> Result<AllToDoItems, NanoServiceError>`.
+3. **`todo-core-api`**:
 
-1. **Create (`POST /create`):**
-   - Handler accepts `body: web::Json<ToDoItem>`.
-   - Calls `core::api::create(body.into_inner()).await?`.
-   - Returns `201 Created` (or `200 OK`) with the updated list/item.
+```rust
+pub async fn create(body: web::Json<ToDoItem>) -> Result<HttpResponse, NanoServiceError> {
+    let items = todo_core_domain::api::create(body.into_inner()).await?;
+    Ok(HttpResponse::Created().json(items))
+}
+```
 
-2. **Delete (`DELETE /delete/{name}`):**
-   - Handler accepts `path: web::Path<String>`.
-   - Calls `dal::json_file::delete_one(&name)` via `core`.
-   - Returns `200 OK` (or `404 NotFound` via `NanoServiceError` if missing).
+Mount with `.route("/create", web::post().to(create))`.
 
-3. **Update (`PATCH /update`):**
-   - Handler accepts `body: web::Json<ToDoItem>`.
-   - Updates the item's status (e.g., `Pending` → `Done`) in `tasks.json`.
+### 2b. Delete (`DELETE /v1/item/delete/{name}`)
+1. **`todo-core-data`**: Add `delete_one(id: &str) -> Result<ToDoItem, NanoServiceError>` (return `NotFound` if the key doesn't exist).
+2. **`todo-core-domain`**: Add `delete(name: &str) -> Result<AllToDoItems, NanoServiceError>`.
+3. **`todo-core-api`**:
 
-### Refactoring `dal/json_file.rs`
-Extract shared file-open/read/write helpers so `get_all`, `save_one`, `delete_one`, and `update_one` don't duplicate `std::fs` and `serde_json` boilerplate.
+```rust
+pub async fn delete(path: web::Path<String>) -> Result<HttpResponse, NanoServiceError> {
+    let name = path.into_inner();
+    let items = todo_core_domain::api::delete(&name).await?;
+    Ok(HttpResponse::Ok().json(items))
+}
+```
+
+Mount with `.route("/delete/{name}", web::delete().to(delete))`.
+
+### 2c. Update (`PATCH /v1/item/update`)
+1. **`todo-core-data` & `todo-core-domain`**: Add `update(item: ToDoItem) -> Result<AllToDoItems, NanoServiceError>` (e.g., updating `Pending` → `Done` in `tasks.json`).
+2. **`todo-core-api`**:
+
+```rust
+pub async fn update(body: web::Json<ToDoItem>) -> Result<HttpResponse, NanoServiceError> {
+    let items = todo_core_domain::api::update(body.into_inner()).await?;
+    Ok(HttpResponse::Ok().json(items))
+}
+```
+
+Mount with `.route("/update", web::patch().to(update))`.
+
+### 2d. Refactoring `todo-core-data` (`json_file.rs`)
+Extract shared file-open/read/write helpers (`get_handle`, `get_all`, `save_all`) so `save_one`, `delete_one`, and `update_one` don't duplicate `std::fs::OpenOptions` and `serde_json` boilerplate.
 
 ---
 
-## 6.4 Step 3: Custom Header Extraction (`FromRequest`)
+## 6.4 Step 3: Automating Server Runs
 
-To read a custom header (e.g., `token`) cleanly in any handler without boilerplate, implement Actix's `FromRequest` trait on a wrapper struct:
+`cargo-watch` is already included in [`flake.nix`](../flake.nix). Run the server with auto-reload on file changes:
+
+```bash
+cargo watch -x "run -p todo-server"
+```
+
+Test endpoints with `curl`:
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/item/create \
+  -H "Content-Type: application/json" \
+  -d '{"title": "learn actix", "status": "PENDING"}'
+```
+
+---
+
+## 6.5 Step 4: Extracting Headers (`FromRequest` for `HeaderToken`)
+
+Implement Actix's `FromRequest` trait on `HeaderToken` (in `todo-shared` or `todo-core-api`) so handlers can require a `token` header declaratively:
 
 ```rust
 use actix_web::{FromRequest, HttpRequest, dev::Payload};
 use std::future::{Ready, ready};
+use crate::errors::{NanoServiceError, NanoServiceErrorStatus};
 
 pub struct HeaderToken {
     pub message: String,
@@ -80,32 +133,45 @@ impl FromRequest for HeaderToken {
     type Future = Ready<Result<Self, Self::Error>>;
 
     fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
-        let token = req
-            .headers()
-            .get("token")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
+        let raw_data = match req.headers().get("token") {
+            Some(data) => data,
+            None => {
+                return ready(Err(NanoServiceError::new(
+                    "token not in header under key 'token'".to_string(),
+                    NanoServiceErrorStatus::Unauthorized,
+                )));
+            }
+        };
 
-        match token {
-            Some(message) => ready(Ok(HeaderToken { message })),
-            None => ready(Err(NanoServiceError {
-                message: "Missing token header".to_string(),
-                status: NanoServiceErrorStatus::InvalidInput,
-            })),
-        }
+        let message = match raw_data.to_str() {
+            Ok(s) => s.to_string(),
+            Err(_) => {
+                return ready(Err(NanoServiceError::new(
+                    "token not a valid string".to_string(),
+                    NanoServiceErrorStatus::Unauthorized,
+                )));
+            }
+        };
+
+        ready(Ok(HeaderToken { message }))
     }
 }
 ```
 
-Now any handler can require the header simply by adding `token: HeaderToken` to its parameters:
+Use it in any `todo-core-api` handler simply by adding `token: HeaderToken` as a parameter:
 
 ```rust
-pub async fn protected_handler(token: HeaderToken) -> Result<HttpResponse, NanoServiceError> {
-    Ok(HttpResponse::Ok().body(format!("Token: {}", token.message)))
+pub async fn create(
+    token: HeaderToken,
+    body: web::Json<ToDoItem>,
+) -> Result<HttpResponse, NanoServiceError> {
+    println!("Request token: {}", token.message);
+    let items = todo_core_domain::api::create(body.into_inner()).await?;
+    Ok(HttpResponse::Created().json(items))
 }
 ```
 
 ---
 
 ## Next Step
-In **Chapter 7**, we serve HTML/CSS/JS content in the browser from our Actix server.
+In **Chapter 7**, we serve HTML/CSS/JS content in the browser from `todo-server`.

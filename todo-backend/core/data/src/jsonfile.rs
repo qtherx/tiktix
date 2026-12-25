@@ -41,8 +41,25 @@ pub fn save_item(file_path: &str, title: &str, status: Value) -> Result<(), Nano
     save_all(file_path, &state)
 }
 
+pub fn update_item(file_path: &str, title: &str, status: Value) -> Result<(), NanoServiceError> {
+    let mut state = get_all(file_path)?;
+    if !state.contains_key(title) {
+        return Err(NanoServiceError::new(
+            format!("item '{title}' not found"),
+            NanoServiceErrorStatus::NotFound,
+        ));
+    }
+    state.insert(title.to_string(), status);
+    save_all(file_path, &state)
+}
+
 pub fn delete_item(file_path: &str, title: &str) -> Result<(), NanoServiceError> {
     let mut state = get_all(file_path)?;
-    state.remove(title);
+    if state.remove(title).is_none() {
+        return Err(NanoServiceError::new(
+            format!("item '{title}' not found"),
+            NanoServiceErrorStatus::NotFound,
+        ));
+    }
     save_all(file_path, &state)
 }
